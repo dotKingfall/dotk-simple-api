@@ -33,7 +33,9 @@ services:
       - --set=ON_ERROR_STOP=1
       - --single-transaction
       - --file=/sql/migrations/001_products.sql
-      - --file=/sql/seed.sql
+      - --file=/sql/migrations/002_user_catalogs.sql
+      - --file=/sql/seeds/user1.sql
+      - --file=/sql/seeds/user2.sql
 
 volumes:
   pgdata:

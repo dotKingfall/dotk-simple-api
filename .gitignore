@@ -38,3 +38,5 @@ go.work.sum
 # Trash lmao
 bin/
 tmp/
+# agent notes
+HANDOFF.md

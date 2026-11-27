@@ -1,0 +1,328 @@
+openapi: 3.1.0
+info:
+  title: DotK Simple API
+  version: 0.2.0
+  description: |
+    Draft for a sandbox checkout. Routes are pending implementation.
+
+    Every error response uses the same body: `{"error": {"code": "...", "message": "..."}}`.
+    `code` is stable and meant for the frontend to branch on; `message` is safe to show to the user.
+    Validation errors may add `fields` with one message per invalid field.
+servers:
+  - url: http://localhost:8080
+security:
+  - sessionCookie: []
+tags:
+  - { name: auth, description: Sign in and sessions. Accounts come from the seeds; there is no sign-up. }
+  - { name: catalog, description: Products assigned to the signed-in customer }
+  - { name: payments, description: Checkout and transaction history }
+  - { name: webhooks, description: Notifications sent by the gateway }
+paths:
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Sign in and set the HttpOnly session cookie
+      security: []
+      requestBody: { $ref: '#/components/requestBodies/Credentials' }
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Incorrect email or password
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                error: { code: invalid_credentials, message: Incorrect email or password. }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoke the session and clear the cookie
+      responses:
+        '204': { description: Signed out }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentUser
+      summary: Get the signed-in customer
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/products:
+    get:
+      tags: [catalog]
+      operationId: listProducts
+      summary: List the products in the signed-in customer's catalog
+      description: Only products assigned to the customer are returned. Catalogs are small, so there is no pagination.
+      responses:
+        '200':
+          description: The customer's catalog, ordered by product id
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Product' }
+              example:
+                items:
+                  - id: prod_01
+                    name: Mechanical Keyboard 75%
+                    description: Compact hot-swappable mechanical keyboard with tactile brown switches and aluminum frame.
+                    seller: KeyCraft Hardware
+                    price_cents: 12990
+                    discount_price_cents: 9990
+                    final_price_cents: 9990
+                    currency: BRL
+                  - id: prod_02
+                    name: Ergonomic Wireless Mouse
+                    description: Lightweight wireless mouse with 26K DPI optical sensor and programmable side buttons.
+                    seller: KeyCraft Hardware
+                    price_cents: 7990
+                    discount_price_cents: null
+                    final_price_cents: 7990
+                    currency: BRL
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/payments:
+    post:
+      tags: [payments]
+      operationId: createPayment
+      summary: Create a sandbox payment
+      description: The server charges the final price of a product assigned to the signed-in customer. The client never sends an amount.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Reuse this key when retrying the same checkout.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [product_id]
+              properties:
+                product_id: { type: string }
+            example: { product_id: prod_01 }
+      responses:
+        '201': { $ref: '#/components/responses/Payment' }
+        '200': { $ref: '#/components/responses/Payment', description: Existing payment returned for a retry }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Product is missing or outside the customer's catalog
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                error: { code: product_not_found, message: Product not found. }
+        '409':
+          description: The key was already used for a different request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                error: { code: idempotency_conflict, message: This Idempotency-Key was already used for a different request. }
+        '503': { $ref: '#/components/responses/GatewayUnavailable' }
+    get:
+      tags: [payments]
+      operationId: listPayments
+      summary: List the customer's payments, newest first
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: A page of payments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_offset]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Payment' }
+                  next_offset: { type: [integer, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/payments/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PaymentID'
+    get:
+      tags: [payments]
+      operationId: getPayment
+      summary: Get the customer's payment and latest recorded status
+      description: While the payment is pending, the server also asks the gateway for its current status, so the result does not depend on webhooks arriving.
+      responses:
+        '200': { $ref: '#/components/responses/Payment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/PaymentNotFound' }
+
+  /api/v1/payments/{id}/events:
+    parameters:
+      - $ref: '#/components/parameters/PaymentID'
+    get:
+      tags: [payments]
+      operationId: listPaymentEvents
+      summary: List the customer's payment status changes, oldest first
+      responses:
+        '200':
+          description: Recorded status changes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [status, recorded_at]
+                  properties:
+                    status: { $ref: '#/components/schemas/PaymentStatus' }
+                    recorded_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/PaymentNotFound' }
+
+  /api/v1/webhooks/{gateway}:
+    post:
+      tags: [webhooks]
+      operationId: receivePaymentWebhook
+      summary: Receive a payment notification from the gateway
+      description: Reserved route. The payload, verification method, and acknowledgement depend on the selected gateway.
+      security: []
+      parameters:
+        - { name: gateway, in: path, required: true, schema: { type: string } }
+      responses:
+        '2XX': { description: Notification acknowledged }
+
+components:
+  securitySchemes:
+    sessionCookie: { type: apiKey, in: cookie, name: session }
+  parameters:
+    PaymentID: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  requestBodies:
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [email, password]
+            properties:
+              email: { type: string, format: email }
+              password: { type: string, format: password }
+          example: { email: user1@example.com, password: local-demo-one }
+  responses:
+    BadRequest:
+      description: The request body, headers, or query parameters are invalid
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              code: invalid_request
+              message: Some fields are invalid.
+              fields: { email: must be a valid email address }
+    Unauthorized:
+      description: Missing or expired session
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { code: unauthorized, message: Sign in to continue. }
+    PaymentNotFound:
+      description: Payment is missing or belongs to another customer. Both cases look the same, so ids of other customers' payments are not revealed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { code: payment_not_found, message: Payment not found. }
+    TooManyRequests:
+      description: Too many attempts. Wait for the number of seconds in Retry-After.
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { code: rate_limited, message: Too many attempts. Try again in a minute. }
+    GatewayUnavailable:
+      description: Gateway result unavailable. Retry with the same Idempotency-Key.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { code: gateway_unavailable, message: The payment provider is not responding. Try again shortly. }
+    User:
+      description: Customer account
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, email]
+            properties:
+              id: { type: string, format: uuid }
+              email: { type: string, format: email }
+    Payment:
+      description: Payment details
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Payment' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable code, for example invalid_request, unauthorized, not_found, rate_limited.
+            message:
+              type: string
+              description: Human-readable text that is safe to show to the user.
+            fields:
+              type: object
+              description: Present on validation errors. Maps each invalid field to its message.
+              additionalProperties: { type: string }
+    Product:
+      type: object
+      required: [id, name, description, seller, price_cents, discount_price_cents, final_price_cents, currency]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        seller: { type: string }
+        price_cents: { type: integer, minimum: 1, description: List price }
+        discount_price_cents: { type: [integer, 'null'], minimum: 1, description: Sale price, or null when there is no discount }
+        final_price_cents: { type: integer, minimum: 1, description: What checkout charges. The discount price when present, otherwise the list price. }
+        currency: { type: string, const: BRL }
+    Payment:
+      type: object
+      required: [id, product_id, amount_cents, currency, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        product_id: { type: string }
+        amount_cents: { type: integer, minimum: 1 }
+        currency: { type: string, const: BRL }
+        status: { $ref: '#/components/schemas/PaymentStatus' }
+        checkout_url: { type: string, format: uri }
+        created_at: { type: string, format: date-time }
+    PaymentStatus:
+      type: string
+      enum: [pending, paid, failed, canceled, expired]
