@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${DOTK_DB_PASSWORD:-app_local}
+      POSTGRES_DB: app_db
+    ports:
+      - "127.0.0.1:${DOTK_DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  db-init:
+    image: postgres:17-alpine
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: app
+      PGPASSWORD: ${DOTK_DB_PASSWORD:-app_local}
+      PGDATABASE: app_db
+    volumes:
+      - ./aa_backend/db:/sql:ro
+    command:
+      - psql
+      - --set=ON_ERROR_STOP=1
+      - --single-transaction
+      - --file=/sql/migrations/001_products.sql
+      - --file=/sql/seed.sql
+
+volumes:
+  pgdata:
